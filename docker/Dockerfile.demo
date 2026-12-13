@@ -1,0 +1,56 @@
+# UTTG (ICRA 2026) - headless replication demo image.
+#
+# Layered on the upstream base image named by the repository's own Dockerfile
+# (yxzedwin1/irmv:imc-latest: Ubuntu 20.04, CMake 3.26, Eigen, yaml-cpp, libuv,
+# piqp 0.4.2, plog, older imc 1.1.3 / irmv_core 0.2.5). This file:
+#   * builds piqp v0.5.0 (the bundled irmv_core-0.3.4.deb requires piqp >= 0.5.0)
+#   * installs libompl-dev (dependency of the bundled imc-1.2.0.deb)
+#   * installs the bundled irmv_core-0.3.4.deb and imc-1.2.0.deb
+#   * fetches pybind11 v2.13.6 into interface/pybind11 (the README's
+#     "git submodule update" has no .gitmodules to work with)
+#   * builds/installs UTTG (C++ library + Python binding) with at most 3 jobs
+#   * builds docker/demo/uttg_teleop_demo against the installed UTTG package
+#
+# Build (from the repository root):
+#   docker build -f docker/Dockerfile.demo -t osrr/irmv-manipulation-group__uttg:demo .
+# Run the demo (CPU only, prints "[demo] RESULT: PASS|FAIL"):
+#   docker run --rm --cpus=3 -e NVIDIA_VISIBLE_DEVICES=void \
+#     --name osrr_uttg osrr/irmv-manipulation-group__uttg:demo
+# Optional: keep CSV traces of the input and UTTG command streams:
+#   docker run --rm -e UTTG_DEMO_OUT=/out -v "$PWD/out:/out" ... (directory must be writable by uid 1000)
+FROM yxzedwin1/irmv:imc-latest
+
+ARG BUILD_JOBS=3
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git ca-certificates libompl-dev \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# piqp >= 0.5.0 required by irmv_core 0.3.4 (base image ships 0.4.2).
+# Built without -march=native so the image runs on any x86-64 host.
+RUN git clone --depth 1 -b v0.5.0 https://github.com/PREDICT-EPFL/piqp.git /tmp/piqp \
+    && cmake -S /tmp/piqp -B /tmp/piqp/build -DCMAKE_BUILD_TYPE=Release \
+       -DBUILD_TESTS=OFF -DBUILD_BENCHMARKS=OFF -DBUILD_EXAMPLES=OFF \
+    && cmake --build /tmp/piqp/build -j"${BUILD_JOBS}" \
+    && cmake --install /tmp/piqp/build \
+    && rm -rf /tmp/piqp
+
+COPY . /opt/UTTG
+WORKDIR /opt/UTTG
+
+RUN dpkg -i irmv_core-0.3.4.deb imc-1.2.0.deb \
+    && git clone --depth 1 -b v2.13.6 https://github.com/pybind/pybind11.git interface/pybind11 \
+    && cmake -B build . -DCMAKE_BUILD_TYPE=Release -DCOMPILE_UTTG_PYBINDING=ON \
+    && cmake --build build -j"${BUILD_JOBS}" \
+    && cmake --install build \
+    && ldconfig \
+    && cmake -S docker/demo -B /opt/uttg_demo -DCMAKE_BUILD_TYPE=Release \
+    && cmake --build /opt/uttg_demo -j"${BUILD_JOBS}" \
+    && chmod 0755 docker/demo/run_demo.sh
+
+ENV PYTHONPATH=/usr/local/lib/python3.8/site-packages
+
+RUN useradd -m -u 1000 uttg
+USER uttg
+CMD ["/opt/UTTG/docker/demo/run_demo.sh"]
