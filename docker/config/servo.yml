@@ -1,0 +1,4 @@
+# UTTG servo config (format from the upstream README)
+# Method: 0 = Trajectory (UTTG online trajectory generation), 1 = Direct (raw pass-through)
+Group: franka_research_3
+Method: 0
